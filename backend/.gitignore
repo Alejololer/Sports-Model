@@ -1,0 +1,46 @@
+# Python bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions
+*.so
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+
+# Virtual environments
+venv/
+ENV/
+env/
+.venv/
+venv.bak/
+
+# Django and project files
+db.sqlite3
+media/
+staticfiles/
+static/
+local_settings.py
+*.log
+
+# Environment variables
+.env
+.env.*
+
+# VS Code
+.vscode/
+
+# Celery
+celerybeat-schedule
+celerybeat.pid
+
+# Pytest / coverage
+.pytest_cache/
+coverage/
+
+# Editor temporary files
+*.swp
+*~

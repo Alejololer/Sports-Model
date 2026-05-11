@@ -1,0 +1,96 @@
+version: '3.8'
+
+services:
+  db:
+    image: timescale/timescaledb:latest-pg15
+    container_name: latam_sports_db
+    environment:
+      POSTGRES_DB: sports_data
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: securepassword123
+    ports:
+      - "5432:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: latam_sports_redis
+    ports:
+      - "6379:6379"
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: latam_sports_ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  backend:
+    build: 
+      context: ./backend
+    container_name: latam_sports_backend
+    ports:
+      - "8000:8000"
+    environment:
+      - USE_POSTGRES=True
+      - DB_NAME=sports_data
+      - DB_USER=admin
+      - DB_PASS=securepassword123
+      - DB_HOST=db
+      - DB_PORT=5432
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - OLLAMA_HOST=http://ollama:11434
+    depends_on:
+      - db
+      - redis
+    command: >
+      bash -c "python manage.py makemigrations &&
+               python manage.py migrate &&
+               python manage.py runserver 0.0.0.0:8000"
+
+  celery:
+    build: 
+      context: ./backend
+    container_name: latam_sports_celery_worker
+    environment:
+      - USE_POSTGRES=True
+      - DB_NAME=sports_data
+      - DB_USER=admin
+      - DB_PASS=securepassword123
+      - DB_HOST=db
+      - DB_PORT=5432
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - OLLAMA_HOST=http://ollama:11434
+    depends_on:
+      - db
+      - redis
+      - backend
+    command: celery -A core worker -l info
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: latam_sports_frontend
+    ports:
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://backend:8000
+    depends_on:
+      - backend
+
+volumes:
+  db_data:
+  ollama_data:
