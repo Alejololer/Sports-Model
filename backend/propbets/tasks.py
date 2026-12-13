@@ -113,7 +113,7 @@ def scrape_and_analyze_sentiment():
 def trigger_ml_pipeline():
     """
     Run the full ML pipeline:
-    1. Train XGBoost on finished match features
+    1. Load or train the model on finished match features
     2. Predict upcoming fixtures
     3. Save Prediction objects for any positive edge
     """

@@ -63,7 +63,7 @@ def _get_or_create_team(name: str) -> Team:
 def fetch_scoreboard(date_str: str = None) -> list:
     """
     Fetch ESPN scoreboard for LigaPro.
-    date_str: YYYYMMDD, a YYYYMMDD-YYYYMMDD range, or None for today+upcoming.
+    date_str: YYYYMMDD, YYYYMM, or None for today+upcoming.
     Returns raw list of event dicts.
     """
     if date_str:
@@ -83,13 +83,14 @@ def fetch_scoreboard(date_str: str = None) -> list:
 
 def sync_season(year: int = 2026) -> dict:
     """
-    Sync the full current-season results from ESPN using a date range query.
+    Sync the full current-season results from ESPN, one month (YYYYMM) per request.
     This populates historical results for newly promoted teams (e.g., Leones, Manta FC)
     who have no data in the API-Football training set.
     """
-    start = f"{year}0101"
-    today = datetime.now(dt_timezone.utc).strftime("%Y%m%d")
-    events = fetch_scoreboard(f"{start}-{today}")
+    # ESPN rejects YYYYMMDD-YYYYMMDD ranges (HTTP 400); whole months work.
+    now = datetime.now(dt_timezone.utc)
+    last_month = 12 if year < now.year else now.month
+    events = [e for m in range(1, last_month + 1) for e in fetch_scoreboard(f"{year}{m:02d}")]
     print(f"ESPN season {year}: {len(events)} events fetched")
 
     synced_finished = 0
@@ -128,6 +129,10 @@ def sync_season(year: int = 2026) -> dict:
                 "away_goals": fixture["away_goals"],
             }
         )
+
+        if not created and match.match_date != match_date:  # rescheduled fixture
+            match.match_date = match_date
+            match.save(update_fields=["match_date"])
 
         if not created and fixture["status"] == "FINISHED" and fixture["home_goals"] is not None:
             if match.status != "FINISHED":

@@ -224,7 +224,7 @@ export default function Home() {
             LigaPro Ecuador — Betting Intelligence
           </h1>
           <p className="text-sm text-neutral-500 dark:text-neutral-400">
-            National league matches only · XGBoost + Kelly Criterion
+            National league matches only · Logistic Regression + Kelly Criterion
           </p>
         </div>
 
@@ -324,7 +324,7 @@ export default function Home() {
             onClick={runTraining}
             disabled={busy}
             className="px-6 py-3 rounded-lg font-semibold text-white bg-amber-600 hover:bg-amber-700 disabled:bg-amber-400 disabled:cursor-not-allowed transition-colors shadow-sm"
-            title="Syncs all historical data (API-Football 2022-2024 + ESPN) and retrains the XGBoost model. Run monthly."
+            title="Syncs all historical data (API-Football 2022-2024 + ESPN) and retrains the model. Run monthly."
           >
             {trainStatus === "running" ? (
               <span className="flex items-center gap-2">

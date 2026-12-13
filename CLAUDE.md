@@ -70,22 +70,24 @@ Teams with no historical data (e.g., Leones, Manta FC — promoted 2026) default
 ### Model Training vs Prediction — Separated by Design
 - **Train once** (or after each matchday): `python manage.py train_model --sync --save`
   - `--sync` re-fetches all API-Football historical seasons + ESPN upcoming
-  - `--save` writes model to `ml/models/xgb_ligapro.json` (XGBoost native JSON format)
+  - `--save` writes model to `ml/models/logreg_ligapro.joblib` (scikit-learn logistic regression, `make_model()` in `ml/pipeline.py`)
 - **Predict** (frontend "Run Analysis" button or `POST /api/run-analysis/`): loads saved model, syncs ESPN upcoming only, runs predictions. **Never retrains on click.**
 - Always use `retrain=False` in `run_pipeline()` during normal operation.
 
-### ML Features (27 total)
-The XGBoost model uses these feature groups — all computed from DB at prediction time:
-- **Standings**: `league_pos`, `points`, `goal_diff` (home + away)
-- **Form**: API-Football form string win rate, `win_rate_at_home` / `win_rate_away` (role-specific), `recent_win_rate` last 5, `streak` (consecutive W/L)
+### ML Features (22 total)
+The model uses these feature groups — all computed only from matches played before the fixture:
+- **Standings**: `league_pos`, `points`, `goal_diff` (home + away), from that year's earlier matches (`_season_table`), not the static `Team` columns
+- **Form**: season win rate, `win_rate_at_home` / `win_rate_away` (role-specific), `recent_win_rate` last 5, `streak` (consecutive W/L)
 - **Attack/Defence**: `avg_goals_scored` and `avg_goals_conceded` last 6 matches in role — **the main signal for team momentum beyond points**
 - **H2H**: `h2h_home_win_rate`, `h2h_draw_rate`
-- **Sentiment** (LLM): `injury_severity`, `team_morale`, `travel_fatigue` — currently neutral 5.0 for all teams until Ollama is running and news scraping has been run
+- **Sentiment** (LLM): scraped and stored, but **not a model feature** until there is news history for past matches. Only `acclimatization_prep` from the previous 7 days adjusts the altitude difference
+- **Geography**: `altitude_diff_km`
 - **Market**: `implied_prob_home` — falls back to 0.40 (2.50 decimal) when no bookmaker odds stored; **do not trust Kelly stakes until real odds are loaded**
 
 ### Known Limitations
 - **No live bookmaker odds**: All edge/Kelly calculations use 0.40 implied probability fallback. The directional model calls are valid; the stake sizes are not until odds are wired in (The Odds API key in `.env` as `ODDS_API_KEY`).
-- **Sentiment neutral**: Ollama must be running with `llama3` loaded for news sentiment to be computed. Run `scrape_and_analyze_sentiment` Celery task or the relevant section in `run_analysis` view.
+- **Sentiment**: Ollama must be running with `llama3:8b`. It does not currently affect predictions (see ML Features).
+- **Model quality**: as of 2026-12-13 logistic regression beats a constant home-win-rate over 2026 only marginally (not statistically established); XGBoost did worse than the constant.
 - **Venv location**: `backend/venv/` — always use `venv/Scripts/python.exe` on Windows, never the system Python.
 - **Frontend**: Next.js 16.2.4 + React 19 — uses App Router + `"use client"` hooks. Tailwind v4 via `@tailwindcss/postcss`.
 

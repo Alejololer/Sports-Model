@@ -1,18 +1,17 @@
 """
-Management command: train the XGBoost model with all available national data.
+Management command: train the model with all available national data.
 
 Usage:
     python manage.py train_model
     python manage.py train_model --sync          # Re-sync API data first
     python manage.py train_model --sync --save   # Sync + train + save model to disk
 """
-import os
 from django.core.management.base import BaseCommand
 from propbets.models import Match, Team, Prediction
 
 
 class Command(BaseCommand):
-    help = "Train XGBoost model on all available LigaPro historical data"
+    help = "Train the model on all available LigaPro historical data"
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -21,7 +20,7 @@ class Command(BaseCommand):
         )
         parser.add_argument(
             '--save', action='store_true',
-            help='Save trained model to ml/models/xgb_ligapro.json'
+            help='Save trained model to ml/models/logreg_ligapro.joblib'
         )
         parser.add_argument(
             '--min-edge', type=float, default=0.02,
@@ -72,59 +71,12 @@ class Command(BaseCommand):
         df = build_training_matrix()
         self.stdout.write(f"Training matrix: {len(df)} rows, {len(FEATURE_COLS)} features")
 
-        X = df[FEATURE_COLS]
-        y = df['target']
-        self.stdout.write(f"Target distribution: {y.mean():.1%} home wins")
-
-        if len(df) >= 200:
-            self.stdout.write("Running walk-forward validation...")
-            from ml.pipeline import WalkForwardValidator
-            validator = WalkForwardValidator(n_splits=5, initial_train_size=100)
-            try:
-                results = validator.validate(X, y)
-                self.stdout.write(self.style.SUCCESS("Walk-forward validation:"))
-                for _, row in results.iterrows():
-                    self.stdout.write(
-                        f"  Split {int(row['split'])}: acc={row['accuracy']:.3f}, "
-                        f"brier={row['brier_score']:.3f}, train={int(row['train_size'])}"
-                    )
-            except ValueError as e:
-                self.stdout.write(self.style.WARNING(f"Validation skipped: {e}"))
-        else:
-            self.stdout.write(self.style.WARNING(
-                f"Only {len(df)} matches — walk-forward validation needs 200+. Skipping."
-            ))
-
-        import xgboost as xgb
-        model = xgb.XGBClassifier(
-            n_estimators=200,
-            learning_rate=0.03,
-            max_depth=4,
-            subsample=0.8,
-            colsample_bytree=0.8,
-            eval_metric='logloss',
-            random_state=42,
-        )
-        model.fit(X, y)
-        self.stdout.write(self.style.SUCCESS(f"Model trained on {len(df)} matches"))
-
-        importances = sorted(
-            zip(FEATURE_COLS, model.feature_importances_),
-            key=lambda x: x[1], reverse=True
-        )
-        self.stdout.write("Top features:")
-        for feat, imp in importances[:8]:
-            bar = "#" * int(imp * 50)
-            self.stdout.write(f"  {feat:<30} {imp:.4f} {bar}")
-
+        from ml.pipeline import train_and_save, make_model, MODEL_PATH
         if options['save']:
-            model_dir = os.path.join(
-                os.path.dirname(__file__), '..', '..', '..', 'ml', 'models'
-            )
-            os.makedirs(model_dir, exist_ok=True)
-            model_path = os.path.join(model_dir, 'xgb_ligapro.json')
-            model.save_model(model_path)
-            self.stdout.write(self.style.SUCCESS(f"Model saved to {model_path}"))
+            model, _, _ = train_and_save(retrain=True)
+            self.stdout.write(self.style.SUCCESS(f"Model saved to {MODEL_PATH}"))
+        else:
+            model = make_model().fit(df[FEATURE_COLS], df['target'])
 
         self.stdout.write("\nPredicting upcoming fixtures...")
         upcoming = build_prediction_rows()

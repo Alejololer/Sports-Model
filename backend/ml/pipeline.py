@@ -1,10 +1,18 @@
 import os
 import pandas as pd
 import numpy as np
-import xgboost as xgb
+import joblib
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import accuracy_score, brier_score_loss
 
-MODEL_PATH = os.path.join(os.path.dirname(__file__), "models", "xgb_ligapro.json")
+MODEL_PATH = os.path.join(os.path.dirname(__file__), "models", "logreg_ligapro.joblib")
+
+
+def make_model():
+    # C chosen by walk-forward on 2023-2024; strong regularisation on purpose.
+    return make_pipeline(StandardScaler(), LogisticRegression(C=0.003, max_iter=5000))
 
 class WalkForwardValidator:
     """
@@ -15,7 +23,7 @@ class WalkForwardValidator:
         self.n_splits = n_splits
         self.initial_train_size = initial_train_size
 
-    def validate(self, X: pd.DataFrame, y: pd.Series, sample_weight: pd.Series | None = None):
+    def validate(self, X: pd.DataFrame, y: pd.Series):
         if len(X) < self.initial_train_size * 2:
             raise ValueError("Insufficient data for walk-forward validation")
 
@@ -32,16 +40,8 @@ class WalkForwardValidator:
             y_train = y.iloc[:train_end]
             X_test = X.iloc[train_end:test_end]
             y_test = y.iloc[train_end:test_end]
-            train_weights = None if sample_weight is None else sample_weight.iloc[:train_end]
             
-            model = xgb.XGBClassifier(
-                n_estimators=100, 
-                learning_rate=0.05, 
-                max_depth=4, # Keep shallow to prevent overfitting noisy prop data
-                eval_metric='logloss'
-            )
-            
-            model.fit(X_train, y_train, sample_weight=train_weights)
+            model = make_model().fit(X_train, y_train)
             preds = model.predict(X_test)
             probs = model.predict_proba(X_test)[:, 1]
             
@@ -86,15 +86,14 @@ def calculate_kelly_criterion(probability: float, decimal_odds: float, fraction:
 
 def train_and_save(retrain=False):
     """
-    Train XGBoost on all finished matches and save to MODEL_PATH.
+    Train on all finished matches and save to MODEL_PATH.
     Returns (model, validation_results_df | None, training_size).
     Raises ValueError if not enough data.
     """
     from ml.features import build_training_matrix, FEATURE_COLS
 
     if not retrain and os.path.exists(MODEL_PATH):
-        model = xgb.XGBClassifier()
-        model.load_model(MODEL_PATH)
+        model = joblib.load(MODEL_PATH)  # pickle: only ever load our own file
         print(f"Loaded existing model from {MODEL_PATH}")
         return model, None, 0
 
@@ -104,32 +103,22 @@ def train_and_save(retrain=False):
 
     X = df[FEATURE_COLS]
     y = df['target']
-    sample_weight = df['sample_weight'] if 'sample_weight' in df.columns else None
 
     val_results = None
     if len(df) >= 200:
         validator = WalkForwardValidator()
         try:
-            val_results = validator.validate(X, y, sample_weight=sample_weight)
+            val_results = validator.validate(X, y)
             print("Walk-forward validation results:")
             print(val_results.to_string())
         except ValueError as e:
             print(f"Walk-forward skipped: {e}")
 
-    model = xgb.XGBClassifier(
-        n_estimators=200,
-        learning_rate=0.03,
-        max_depth=4,
-        subsample=0.8,
-        colsample_bytree=0.8,
-        eval_metric='logloss',
-        random_state=42,
-    )
-    model.fit(X, y, sample_weight=sample_weight)
+    model = make_model().fit(X, y)
     print(f"Model trained on {len(df)} finished matches.")
 
     os.makedirs(os.path.dirname(MODEL_PATH), exist_ok=True)
-    model.save_model(MODEL_PATH)
+    joblib.dump(model, MODEL_PATH)
     print(f"Model saved to {MODEL_PATH}")
 
     return model, val_results, len(df)

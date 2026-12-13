@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 import pandas as pd
 from django.db.models import F, Q
 from collections import defaultdict
@@ -19,10 +21,8 @@ FEATURE_COLS = [
     'home_avg_goals_conceded', 'away_avg_goals_conceded',
     # Head-to-head history
     'h2h_home_win_rate', 'h2h_draw_rate',
-    # Sentiment (LLM-extracted from news)
-    'home_injury_severity', 'away_injury_severity',
-    'home_team_morale', 'away_team_morale',
-    'home_travel_fatigue', 'away_travel_fatigue',
+    # Sentiment is stored but deliberately not a feature: there is almost no news
+    # history, so it only encoded team identity. Re-add once it covers past matches.
     # Geography — altitude difference in km (positive = away team travels to higher ground)
     'altitude_diff_km',
     # Market
@@ -43,11 +43,12 @@ _TEAM_ELEVATION_M: dict[str, int] = {
     # Ambato
     "Macara":                2577,
     "Tecnico Universitario": 2577,
-    "Mushuc Runa":           2577,
+    "Mushuc Runa SC":        2577,
     # Cuenca
     "Deportivo Cuenca":      2550,
     # Loja
     "Deportivo Loja":        2060,
+    "Libertad":              2060,
     # Guayaquil / coast (sea level)
     "Barcelona SC":          5,
     "Emelec":                5,
@@ -56,7 +57,8 @@ _TEAM_ELEVATION_M: dict[str, int] = {
     "CS Norteamerica":       5,
     # Manta / coast
     "Delfin SC":             6,
-    "Manta FC":              6,
+    "Manta F.C.":            6,
+    "Guayaquil City FC":     5,
 }
 _DEFAULT_ELEVATION_M = 1500
 
@@ -66,13 +68,35 @@ _HIGH_CONFIDENCE_FEEDBACK_THRESHOLD = 0.75
 _MAX_FEEDBACK_WEIGHT = 2.5
 
 
-def _parse_form(form_string):
-    """Convert form string like 'WWLDW' to win rate (0.0-1.0)."""
-    if not form_string:
-        return 0.4
-    wins = form_string.count('W')
-    total = len(form_string)
-    return wins / total if total > 0 else 0.4
+def _season_table(match_date):
+    """
+    Standings per team_id using only matches of that year played before match_date.
+    ponytail: one cumulative table; ignores LigaPro phase splits and point penalties.
+    """
+    played = Match.objects.filter(
+        status="FINISHED", home_goals__isnull=False, away_goals__isnull=False,
+        match_date__year=match_date.year, match_date__lt=match_date,
+    ).values_list('home_team_id', 'away_team_id', 'home_goals', 'away_goals')
+    table = defaultdict(lambda: {'points': 0, 'gd': 0, 'gf': 0, 'wins': 0, 'played': 0})
+    for home_id, away_id, hg, ag in played:
+        for team_id, gf, ga in ((home_id, hg, ag), (away_id, ag, hg)):
+            t = table[team_id]
+            t['played'] += 1
+            t['gf'] += gf
+            t['gd'] += gf - ga
+            t['wins'] += gf > ga
+            t['points'] += 3 if gf > ga else int(gf == ga)
+    order = sorted(table, key=lambda i: (table[i]['points'], table[i]['gd'], table[i]['gf']), reverse=True)
+    for pos, team_id in enumerate(order, 1):
+        table[team_id]['pos'] = pos
+    return table
+
+
+def _standing(table, team):
+    t = table.get(team.id)
+    if not t:  # no matches yet this season: mid-table
+        return {'pos': 8, 'points': 0, 'gd': 0, 'form': 0.4}
+    return {'pos': t['pos'], 'points': t['points'], 'gd': t['gd'], 'form': t['wins'] / t['played']}
 
 
 def _recent_win_rate(team, role, before_date, n=5):
@@ -171,11 +195,13 @@ def _h2h_stats(home_team, away_team, before_date=None):
     return home_wins / total, draws / total
 
 
-def _latest_sentiment(team):
-    s = SentimentScore.objects.filter(team=team).order_by('-date_recorded').first()
-    if s:
-        return s.injury_severity, s.team_morale, s.travel_fatigue, s.acclimatization_prep
-    return 5.0, 5.0, 5.0, 0.0
+def _acclimatization(team, match_date):
+    """Altitude camp reported in the week before the match (0 if none)."""
+    s = SentimentScore.objects.filter(
+        team=team, date_recorded__lt=match_date,
+        date_recorded__gte=match_date - timedelta(days=7),
+    ).order_by('-date_recorded').first()
+    return s.acclimatization_prep if s else 0.0
 
 
 def _implied_prob(match):
@@ -217,11 +243,12 @@ def _prediction_feedback_weights(threshold=_HIGH_CONFIDENCE_FEEDBACK_THRESHOLD):
 def _build_row(match, include_target=True):
     home = match.home_team
     away = match.away_team
-    cutoff = match.match_date if include_target else None
+    when = match.match_date
 
-    h2h_home_wr, h2h_draw_r = _h2h_stats(home, away, cutoff)
-    home_inj, home_mor, home_fat, home_accl = _latest_sentiment(home)
-    away_inj, away_mor, away_fat, away_accl = _latest_sentiment(away)
+    h2h_home_wr, h2h_draw_r = _h2h_stats(home, away, when)
+    table = _season_table(when)
+    home_st, away_st = _standing(table, home), _standing(table, away)
+    away_accl = _acclimatization(away, when)
 
     home_elev = _TEAM_ELEVATION_M.get(home.name, _DEFAULT_ELEVATION_M)
     away_elev = _TEAM_ELEVATION_M.get(away.name, _DEFAULT_ELEVATION_M)
@@ -233,38 +260,31 @@ def _build_row(match, include_target=True):
 
     row = {
         # Standings
-        'home_league_pos': home.league_position or 10,
-        'away_league_pos': away.league_position or 10,
-        'home_points': home.points or 0,
-        'away_points': away.points or 0,
-        'home_goal_diff': home.goal_diff or 0,
-        'away_goal_diff': away.goal_diff or 0,
+        'home_league_pos': home_st['pos'],
+        'away_league_pos': away_st['pos'],
+        'home_points': home_st['points'],
+        'away_points': away_st['points'],
+        'home_goal_diff': home_st['gd'],
+        'away_goal_diff': away_st['gd'],
         # Form
-        'home_form': _parse_form(home.form_string),
-        'away_form': _parse_form(away.form_string),
-        'home_win_rate_at_home': _role_win_rate(home, 'home', cutoff or match.match_date),
-        'away_win_rate_away': _role_win_rate(away, 'away', cutoff or match.match_date),
-        'home_recent_win_rate': _recent_win_rate(home, 'home', cutoff or match.match_date),
-        'away_recent_win_rate': _recent_win_rate(away, 'away', cutoff or match.match_date),
-        'home_streak': _win_streak(home, cutoff or match.match_date),
-        'away_streak': _win_streak(away, cutoff or match.match_date),
+        'home_form': home_st['form'],
+        'away_form': away_st['form'],
+        'home_win_rate_at_home': _role_win_rate(home, 'home', when),
+        'away_win_rate_away': _role_win_rate(away, 'away', when),
+        'home_recent_win_rate': _recent_win_rate(home, 'home', when),
+        'away_recent_win_rate': _recent_win_rate(away, 'away', when),
+        'home_streak': _win_streak(home, when),
+        'away_streak': _win_streak(away, when),
         # Attack / defence
-        'home_avg_goals_scored': _avg_goals(home, 'home', cutoff or match.match_date, scored=True),
-        'away_avg_goals_scored': _avg_goals(away, 'away', cutoff or match.match_date, scored=True),
-        'home_avg_goals_conceded': _avg_goals(home, 'home', cutoff or match.match_date, scored=False),
-        'away_avg_goals_conceded': _avg_goals(away, 'away', cutoff or match.match_date, scored=False),
+        'home_avg_goals_scored': _avg_goals(home, 'home', when, scored=True),
+        'away_avg_goals_scored': _avg_goals(away, 'away', when, scored=True),
+        'home_avg_goals_conceded': _avg_goals(home, 'home', when, scored=False),
+        'away_avg_goals_conceded': _avg_goals(away, 'away', when, scored=False),
         # H2H
         'h2h_home_win_rate': h2h_home_wr,
         'h2h_draw_rate': h2h_draw_r,
         # Geography — dampened by away team's acclimatization prep
         'altitude_diff_km': altitude_diff,
-        # Sentiment
-        'home_injury_severity': home_inj,
-        'away_injury_severity': away_inj,
-        'home_team_morale': home_mor,
-        'away_team_morale': away_mor,
-        'home_travel_fatigue': home_fat,
-        'away_travel_fatigue': away_fat,
         # Market
         'implied_prob_home': _implied_prob(match),
         'match_id': match.id,

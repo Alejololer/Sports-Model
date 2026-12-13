@@ -169,7 +169,7 @@ def run_analysis(request):
 def train_model_view(request):
     """
     Full monthly retrain: sync API-Football historical seasons + ESPN upcoming,
-    train XGBoost on all LigaPro data, save model to disk.
+    train on all LigaPro data, save model to disk.
     """
     logs = []
 
@@ -203,60 +203,18 @@ def train_model_view(request):
 
     trained_on = 0
     try:
-        from ml.features import build_training_matrix, FEATURE_COLS
-        from ml.pipeline import MODEL_PATH
-        import pandas as pd
-        import xgboost as xgb
-        import os
+        from ml.pipeline import train_and_save, MODEL_PATH
 
-        df = build_training_matrix()
-        trained_on = len(df)
-        X = df[FEATURE_COLS]
-        y = df['target']
-        sample_weight = df['sample_weight'] if 'sample_weight' in df.columns else None
-        logs.append(
-            f"Feature matrix: {trained_on} rows, {len(FEATURE_COLS)} features — "
-            f"{y.mean():.1%} home wins"
-        )
-
-        if trained_on >= 200:
-            from ml.pipeline import WalkForwardValidator
-            validator = WalkForwardValidator(n_splits=5, initial_train_size=100)
-            try:
-                results = validator.validate(X, y, sample_weight=sample_weight)
-                for _, row in results.iterrows():
-                    logs.append(
-                        f"  Split {int(row['split'])}: "
-                        f"acc={row['accuracy']:.3f}, brier={row['brier_score']:.3f}, "
-                        f"train={int(row['train_size'])}"
-                    )
-            except ValueError as ve:
-                logs.append(f"Walk-forward skipped: {ve}")
-        else:
-            logs.append(f"Walk-forward skipped — need 200+ rows (have {trained_on})")
-
-        model = xgb.XGBClassifier(
-            n_estimators=200,
-            learning_rate=0.03,
-            max_depth=4,
-            subsample=0.8,
-            colsample_bytree=0.8,
-            eval_metric='logloss',
-            random_state=42,
-        )
-        model.fit(X, y, sample_weight=sample_weight)
-        logs.append(f"XGBoost trained on {trained_on} matches")
-
-        os.makedirs(os.path.dirname(MODEL_PATH), exist_ok=True)
-        model.save_model(MODEL_PATH)
+        _, results, trained_on = train_and_save(retrain=True)
+        if results is not None:
+            for _, row in results.iterrows():
+                logs.append(
+                    f"  Split {int(row['split'])}: "
+                    f"acc={row['accuracy']:.3f}, brier={row['brier_score']:.3f}, "
+                    f"train={int(row['train_size'])}"
+                )
+        logs.append(f"Model trained on {trained_on} matches")
         logs.append(f"Model saved → {MODEL_PATH}")
-
-        importances = sorted(
-            zip(FEATURE_COLS, model.feature_importances_),
-            key=lambda x: x[1], reverse=True
-        )
-        top = ", ".join(f"{f}={v:.3f}" for f, v in importances[:5])
-        logs.append(f"Top features: {top}")
 
     except Exception as e:
         logs.append(f"Training error: {e}")
