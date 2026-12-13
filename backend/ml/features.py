@@ -25,8 +25,8 @@ FEATURE_COLS = [
     # history, so it only encoded team identity. Re-add once it covers past matches.
     # Geography — altitude difference in km (positive = away team travels to higher ground)
     'altitude_diff_km',
-    # Market
-    'implied_prob_home',
+    # implied_prob_home is in each row for edge/Kelly but is not a feature: without odds
+    # history it is constant in training, and a few real values would look extreme.
 ]
 
 # Home-ground elevation in metres for each LigaPro club.

@@ -74,7 +74,7 @@ Teams with no historical data (e.g., Leones, Manta FC — promoted 2026) default
 - **Predict** (frontend "Run Analysis" button or `POST /api/run-analysis/`): loads saved model, syncs ESPN upcoming only, runs predictions. **Never retrains on click.**
 - Always use `retrain=False` in `run_pipeline()` during normal operation.
 
-### ML Features (22 total)
+### ML Features (21 total)
 The model uses these feature groups — all computed only from matches played before the fixture:
 - **Standings**: `league_pos`, `points`, `goal_diff` (home + away), from that year's earlier matches (`_season_table`), not the static `Team` columns
 - **Form**: season win rate, `win_rate_at_home` / `win_rate_away` (role-specific), `recent_win_rate` last 5, `streak` (consecutive W/L)
@@ -82,7 +82,7 @@ The model uses these feature groups — all computed only from matches played be
 - **H2H**: `h2h_home_win_rate`, `h2h_draw_rate`
 - **Sentiment** (LLM): scraped and stored, but **not a model feature** until there is news history for past matches. Only `acclimatization_prep` from the previous 7 days adjusts the altitude difference
 - **Geography**: `altitude_diff_km`
-- **Market**: `implied_prob_home` — falls back to 0.40 (2.50 decimal) when no bookmaker odds stored; **do not trust Kelly stakes until real odds are loaded**
+- **Market** (not a model feature; used only for edge/Kelly): `implied_prob_home` — falls back to 0.40 (2.50 decimal) when no bookmaker odds stored; **do not trust Kelly stakes until real odds are loaded**
 
 ### Known Limitations
 - **No live bookmaker odds**: All edge/Kelly calculations use 0.40 implied probability fallback. The directional model calls are valid; the stake sizes are not until odds are wired in (The Odds API key in `.env` as `ODDS_API_KEY`).
